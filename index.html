@@ -145,13 +145,6 @@
   .panel h2 { margin: 0 0 6px; font-size: 16px; color: var(--muted); font-weight: 600; }
   .q { margin: 0 0 4px; font-size: 19px; font-weight: 700; }
   .hint { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
-  input[type=text] {
-    width: 100%; font-size: 18px; padding: 14px 16px; border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, .15); background: #0a1322; color: var(--ink); outline: none;
-  }
-  input[type=text]:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(102, 192, 244, .25); }
-  .panel.err { animation: shake .45s; }
-  .msg-err { color: #ff8a8a; font-size: 14px; margin: 10px 0 0; min-height: 1em; }
 
   .btn {
     display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -202,7 +195,7 @@
 <main>
   <section id="s-nokey" class="panel center" hidden>
     <div class="big-emoji">🎄</div>
-    <p class="q" style="margin-top:12px">Ce cadeau s'ouvre avec le QR code de ta carte.</p>
+    <p class="q" style="margin-top:12px" id="nokey-title">Ce cadeau s'ouvre avec le QR code de ta carte.</p>
     <p class="hint">Scanne-le avec l'appareil photo de ton téléphone.</p>
   </section>
 
@@ -300,14 +293,6 @@
 
     <p class="tip" id="tip" hidden></p>
 
-    <form class="panel" id="form" autocomplete="off">
-      <h2>Pour ouvrir ton cadeau 🔐</h2>
-      <p class="q" id="question"></p>
-      <p class="hint" id="hint"></p>
-      <input type="text" id="answer" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="Mot de passe" aria-label="Mot de passe">
-      <button class="btn" id="go" type="submit">Ouvrir 🎁</button>
-      <p class="msg-err" id="err" aria-live="polite"></p>
-    </form>
 
     <div class="reveal" id="reveal" hidden>
       <div class="panel" id="friend-panel">
@@ -337,11 +322,10 @@
    CONFIGURATION — seule partie à modifier.
    `vault` se génère avec chiffrer.html : colle le bloc obtenu à la place de null.
    Rien de secret ici : le message, le gamertag et le code ami sont dans `vault`, chiffrés.
+   La clé n'existe que dans le QR code (après le #), jamais sur GitHub.
    ====================================================================== */
 const CONFIG = {
   recipient: "Matthieu",
-  question: "Tape le mot de passe écrit sous le QR code",
-  hint: "Majuscules, accents et espaces : peu importe 😉",
   expires: "2026-12-06T23:59:59+01:00",
   vault: null,
   demoKey: null // démo uniquement, à laisser à null
@@ -352,7 +336,6 @@ const CONFIG = {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const STORE = "cadeau:" + (CONFIG.vault ? CONFIG.vault.ct.slice(0, 16) : "x");
-  const enc = new TextEncoder();
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const store = {
@@ -365,17 +348,11 @@ const CONFIG = {
   const tip = (text, pulse) => { const t = $("tip"); t.textContent = text; t.hidden = !text; t.classList.toggle("pulse", !!pulse); };
 
   // ---------- Crypto (doit rester identique à chiffrer.html) ----------
-  const b64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
-  const norm = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[\s'’`\-_.,:;!?"]/g, "").toLowerCase();
-
-  async function unlock(answer, frag) {
+  // La clé de 128 bits vient du QR code ; sans elle, le contenu est illisible.
+  const b64 = (str) => Uint8Array.from(atob(str.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(str.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
+  async function unlock(frag) {
     const v = CONFIG.vault;
-    const pw = await crypto.subtle.importKey("raw", enc.encode(norm(answer)), "PBKDF2", false, ["deriveBits"]);
-    const bits = new Uint8Array(await crypto.subtle.deriveBits(
-      { name: "PBKDF2", hash: "SHA-256", salt: b64(v.s), iterations: v.it }, pw, 256));
-    const mix = new Uint8Array(32 + frag.length);
-    mix.set(bits); mix.set(frag, 32);
-    const key = await crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", mix), "AES-GCM", false, ["decrypt"]);
+    const key = await crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", frag), "AES-GCM", false, ["decrypt"]);
     const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(v.iv) }, key, b64(v.ct));
     return JSON.parse(new TextDecoder().decode(pt));
   }
@@ -644,19 +621,17 @@ const CONFIG = {
   const exp = new Date(CONFIG.expires);
   $("foot").textContent = "Lien valable jusqu'au " + exp.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
   $("who").textContent = CONFIG.recipient;
-  $("question").textContent = CONFIG.question;
-  $("hint").textContent = CONFIG.hint;
 
   const saved = store.get();
   const m = location.hash.match(/k=([A-Za-z0-9_-]{16,})/);
   const frag = m ? b64(m[1]) : (CONFIG.demoKey ? b64(CONFIG.demoKey) : null);
-  if (!(saved && saved.p) && (!frag || !CONFIG.vault)) { $("s-nokey").hidden = false; return; }
+  const noKey = (title) => { $("s-main").hidden = true; if (title) $("nokey-title").textContent = title; $("s-nokey").hidden = false; };
+  if (!(saved && saved.p) && (!frag || !CONFIG.vault)) { noKey(); return; }
 
   $("s-main").hidden = false;
   setupCard();
 
   if (saved && saved.p) {
-    $("form").hidden = true;
     fill(saved.p);
     if (saved.revealed) { $("gift").hidden = true; showCard(saved.p, false); }
     else requestAnimationFrame(() => startScratch(saved.p));
@@ -664,38 +639,16 @@ const CONFIG = {
   }
 
   paintGift(false);
-  let unlocked = false;
-  $("gift").addEventListener("click", () => {
-    if (unlocked) return;
-    const g = $("gift"); g.classList.remove("shake"); void g.offsetWidth; g.classList.add("shake"); buzz(20);
-    $("err").textContent = "Tape d'abord le mot de passe 😉";
-    $("answer").focus();
-  });
-
-  $("form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const a = $("answer").value;
-    if (!a.trim()) return;
+  // iPhone : l'accès au gyroscope se demande au premier contact (Android n'en a pas besoin)
+  $("gift").addEventListener("pointerdown", () => {
     try { if (typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission) DeviceOrientationEvent.requestPermission().catch(() => {}); } catch {}
-    $("go").disabled = true; $("go").textContent = "Vérification…"; $("err").textContent = "";
-    try {
-      const p = await unlock(a, frag);
-      unlocked = true;
-      $("answer").blur();
-      store.set({ p, revealed: false });
-      fill(p);
-      $("form").hidden = true;
-      $("stage").scrollIntoView({ behavior: "smooth", block: "center" });
-      const g = $("gift"); g.classList.remove("shake"); void g.offsetWidth; g.classList.add("shake");
-      buzz([25, 60, 25]);
-      startScratch(p);
-    } catch (err) {
-      $("go").disabled = false; $("go").textContent = "Ouvrir 🎁";
-      $("err").textContent = "Ce n'est pas ça… essaie encore 😉";
-      const f = $("form"); f.classList.remove("err"); void f.offsetWidth; f.classList.add("err");
-      buzz([40, 40, 40]);
-    }
-  });
+  }, { once: true });
+
+  unlock(frag).then((p) => {
+    store.set({ p, revealed: false });
+    fill(p);
+    startScratch(p);
+  }).catch(() => noKey("Ce QR code ne correspond pas à ce cadeau."));
 })();
 </script>
 </body>
